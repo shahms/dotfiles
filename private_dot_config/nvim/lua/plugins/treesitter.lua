@@ -6,7 +6,7 @@ return {
     build = ":TSUpdate",
     opts = {},
     init = function(plugin)
-      require("nvim-treesitter").install { "rust", "python", "lua", "starlark", "cpp" }
+      require("nvim-treesitter").install { "rust", "python", "lua", "starlark", "cpp", "html", "yaml" }
       vim.api.nvim_create_autocmd({ "FileType" }, {
         pattern = { "*" },
         callback = function(ev)
