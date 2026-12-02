@@ -13,8 +13,9 @@ log_node = 'if(self && !current_working_copy && !immutable && !conflict && in_br
 [aliases]
 #up = ["rebase", "-d", "main", "-b", "immutable_heads().. & mutable()"]
 # Fetch, then rebase local work along with each remote bookmark that moved, without
-# moving anything published. Restacks follow GitHub stacked PRs. See ~/.config/jj/jj-sync.
-sync = ["util", "exec", "--", "bash", "-c", 'exec ~/.config/jj/jj-sync --follow-rewrites --restack-deleted "$@"', ""]
+# moving anything published. Restacks follow GitHub stacked PRs. Installed by
+# run_after_30-jj-sync.sh from https://github.com/shahms/jj-sync.
+sync = ["util", "exec", "--", "jj-sync", "--follow-rewrites", "--restack-deleted"]
 #tug = ["bookmark", "move", "--from", "closest_bookmark(@)", "--to", "closest_pushable(@)"]
 tug = ["bookmark", "advance"]
 push = ["util", "exec", "--", "uvx", "jj-pre-push", "push"]
