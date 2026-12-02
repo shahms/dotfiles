@@ -124,6 +124,80 @@ local function open(rev, only)
   end
 end
 
+-- Index into `lines`, a one-file git diff, of new-side line `lnum`.
+local function diff_line_index(lines, lnum)
+  local nr
+  for i, line in ipairs(lines) do
+    local start = line:match("^@@ %-%S+ %+(%d+)")
+    if start then
+      nr = tonumber(start)
+    elseif nr and line:match("^[ +]") then
+      if nr == lnum then
+        return i
+      end
+      nr = nr + 1
+    end
+  end
+end
+
+-- Floats the current file's diff in the change that last touched the cursor
+-- line, with the cursor on that line. Handles the plugin's jj:// buffers too.
+local function line_diff()
+  local utils = require("jj.utils")
+  local runner = require("jj.core.runner")
+  local name = vim.api.nvim_buf_get_name(0)
+  if name == "" then
+    utils.notify("Buffer has no file", vim.log.levels.WARN)
+    return
+  end
+  -- A jj:// path is cwd-relative, as the plugin wrote it.
+  local rev, path = utils.parse_jj_uri(name)
+  path = path or name
+  local cmd = {
+    "jj",
+    "file",
+    "annotate",
+    path,
+    "-T",
+    ('if(line_number == %d, commit.change_id().short(8) ++ " " ++ commit.commit_id() ++ " " ++ original_line_number)'):format(
+      vim.fn.line(".")
+    ),
+  }
+  if rev then
+    vim.list_extend(cmd, { "-r", rev })
+  end
+  local out = runner.execute(cmd, "Error annotating line")
+  local change, commit, orig = (out or ""):match("^(%S+) (%S+) (%d+)$")
+  if not change then
+    return
+  end
+  -- The commit ID stays unambiguous when the change is divergent.
+  local diff = runner.execute(
+    { "jj", "diff", "--git", "--color=never", "-r", commit, require("jj.core.args").fileset(path) },
+    "Error getting diff"
+  )
+  local lines = vim.split(diff or "", "\n", { trimempty = true })
+  if #lines == 0 then
+    utils.notify("No diff for this file in " .. change, vim.log.levels.WARN)
+    return
+  end
+  local buf, win = require("jj.core.buffer").create_float({
+    title = " " .. change .. " ",
+    filetype = "diff",
+    bufhidden = "wipe",
+    enter = true,
+  })
+  vim.api.nvim_buf_set_lines(buf, 0, -1, false, lines)
+  vim.bo[buf].modifiable = false
+  vim.bo[buf].modified = false
+  vim.keymap.set("n", "q", "<cmd>close<cr>", { buffer = buf, desc = "Close diff" })
+  local index = diff_line_index(lines, tonumber(orig))
+  if index then
+    vim.api.nvim_win_set_cursor(win, { index, 0 })
+    vim.cmd("normal! zz")
+  end
+end
+
 local function J(lhs, args, desc)
   return { lhs, "<cmd>J " .. args .. "<cr>", desc = "JJ " .. desc }
 end
@@ -135,6 +209,7 @@ return {
   init = function()
     -- The plugin's PAGER=cat loses to ui.pager and JJ_PAGER, and the plugin
     -- offers no per-command env hook, so force cat for all of Neovim.
+    -- TODO: Fixed upstream in the release > v0.8.1; delete when released.
     vim.env.JJ_PAGER = "cat"
   end,
   opts = {},
@@ -192,6 +267,7 @@ return {
     J("<leader>jtd", "tag delete", "tag delete"),
     J("<leader>ja", "annotate", "annotate file"),
     J("<leader>jA", "annotate_line", "annotate line"),
+    { "<leader>jD", line_diff, desc = "JJ diff of line's change" },
     J("<leader>jx", "abandon", "abandon"),
     J("<leader>jf", "fetch", "fetch"),
     J("<leader>jp", "push", "push"),
