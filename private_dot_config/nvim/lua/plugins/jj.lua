@@ -61,12 +61,20 @@ local function header_first(a, b)
   return a.path < b.path
 end
 
--- Deletes listed file buffers outside `keep`, sparing modified ones.
-local function close_others(keep)
+-- Deletes listed buffers of files under `root` but outside `keep`, sparing
+-- modified ones.
+-- TODO: Spare untracked and ignored files too?
+local function close_others(root, keep)
   local skipped = 0
   for _, buf in ipairs(vim.api.nvim_list_bufs()) do
     local name = vim.api.nvim_buf_get_name(buf)
-    if vim.bo[buf].buflisted and vim.bo[buf].buftype == "" and name ~= "" and not keep[name] then
+    if
+      vim.bo[buf].buflisted
+      and vim.bo[buf].buftype == ""
+      and name ~= ""
+      and not keep[name]
+      and vim.fs.relpath(root, name)
+    then
       if vim.bo[buf].modified then
         skipped = skipped + 1
       else
@@ -81,7 +89,7 @@ end
 
 -- Edits `rev` (default @), then opens each file it adds or modifies at its
 -- first change and lists every hunk in a new quickfix list. With `only`,
--- closes every other file buffer.
+-- closes the buffers of other files in the repository.
 local function open(rev, only)
   local utils = require("jj.utils")
   local root = utils.get_jj_root()
@@ -120,7 +128,7 @@ local function open(rev, only)
     keep[vim.api.nvim_buf_get_name(0)] = true
   end
   if only then
-    close_others(keep)
+    close_others(root, keep)
   end
 end
 
