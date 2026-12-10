@@ -148,8 +148,39 @@ local function diff_line_index(lines, lnum)
   end
 end
 
+-- Index into `lines`, a one-file git diff, of the first of any lines removed
+-- beside new-side line `lnum`.
+local function removal_index(lines, lnum)
+  local nr, removing
+  for i, line in ipairs(lines) do
+    local start = line:match("^@@ %-%S+ %+(%d+)")
+    if start then
+      nr, removing = tonumber(start), false
+    elseif nr and line:match("^%-") then
+      -- A run of removals sits between new lines `nr - 1` and `nr`.
+      if not removing and (lnum == nr - 1 or lnum == nr) then
+        return i
+      end
+      removing = true
+    elseif nr and line:match("^[ +]") then
+      nr, removing = nr + 1, false
+    end
+  end
+end
+
+-- `path`'s git diff in `rev` as lines.
+local function file_diff(runner, rev, path)
+  local diff = runner.execute(
+    { "jj", "diff", "--git", "--color=never", "-r", rev, require("jj.core.args").fileset(path) },
+    "Error getting diff"
+  )
+  return vim.split(diff or "", "\n", { trimempty = true })
+end
+
 -- Floats the current file's diff in the change that last touched the cursor
--- line, with the cursor on that line. Handles the plugin's jj:// buffers too.
+-- line, with the cursor on that line. Lines removed beside the cursor by the
+-- buffer's own revision win, since annotation cannot see them. Handles the
+-- plugin's jj:// buffers too.
 local function line_diff()
   local utils = require("jj.utils")
   local runner = require("jj.core.runner")
@@ -161,36 +192,44 @@ local function line_diff()
   -- A jj:// path is cwd-relative, as the plugin wrote it.
   local rev, path = utils.parse_jj_uri(name)
   path = path or name
-  local cmd = {
-    "jj",
-    "file",
-    "annotate",
-    path,
-    "-T",
-    ('if(line_number == %d, commit.change_id().short(8) ++ " " ++ commit.commit_id() ++ " " ++ original_line_number)'):format(
-      vim.fn.line(".")
-    ),
-  }
-  if rev then
-    vim.list_extend(cmd, { "-r", rev })
+  rev = rev or "@"
+  local lnum = vim.fn.line(".")
+  local change, lines, index
+  lines = file_diff(runner, rev, path)
+  index = removal_index(lines, lnum)
+  if index then
+    change = runner.execute(
+      { "jj", "log", "--no-graph", "-r", rev, "-T", "change_id.short(8)" },
+      "Error naming change"
+    )
+  else
+    local out = runner.execute({
+      "jj",
+      "file",
+      "annotate",
+      path,
+      "-r",
+      rev,
+      "-T",
+      ('if(line_number == %d, commit.change_id().short(8) ++ " " ++ commit.commit_id() ++ " " ++ original_line_number)'):format(
+        lnum
+      ),
+    }, "Error annotating line")
+    local commit, orig
+    change, commit, orig = (out or ""):match("^(%S+) (%S+) (%d+)$")
+    if not change then
+      return
+    end
+    -- The commit ID stays unambiguous when the change is divergent.
+    lines = file_diff(runner, commit, path)
+    index = diff_line_index(lines, tonumber(orig))
   end
-  local out = runner.execute(cmd, "Error annotating line")
-  local change, commit, orig = (out or ""):match("^(%S+) (%S+) (%d+)$")
-  if not change then
-    return
-  end
-  -- The commit ID stays unambiguous when the change is divergent.
-  local diff = runner.execute(
-    { "jj", "diff", "--git", "--color=never", "-r", commit, require("jj.core.args").fileset(path) },
-    "Error getting diff"
-  )
-  local lines = vim.split(diff or "", "\n", { trimempty = true })
   if #lines == 0 then
-    utils.notify("No diff for this file in " .. change, vim.log.levels.WARN)
+    utils.notify("No diff for this file in " .. (change or rev), vim.log.levels.WARN)
     return
   end
   local buf, win = require("jj.core.buffer").create_float({
-    title = " " .. change .. " ",
+    title = " " .. (change or rev) .. " ",
     filetype = "diff",
     bufhidden = "wipe",
     enter = true,
@@ -199,7 +238,6 @@ local function line_diff()
   vim.bo[buf].modifiable = false
   vim.bo[buf].modified = false
   vim.keymap.set("n", "q", "<cmd>close<cr>", { buffer = buf, desc = "Close diff" })
-  local index = diff_line_index(lines, tonumber(orig))
   if index then
     vim.api.nvim_win_set_cursor(win, { index, 0 })
     vim.cmd("normal! zz")
